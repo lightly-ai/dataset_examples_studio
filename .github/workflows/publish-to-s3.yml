@@ -1,0 +1,71 @@
+# Publish sample datasets to the public bucket the LightlyStudio onboarding reads from.
+#
+# The dataset onboarding quickstart points new admins at s3:// rather than a local
+# directory, because Studio opens indexed paths itself and a path on the admin's laptop
+# is unreadable to a hosted deployment. This keeps the bucket in step with the repo.
+name: Publish to S3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      datasets:
+        description: Space-separated directories to sync. Defaults to the full list.
+        required: false
+        type: string
+
+env:
+  BUCKET: lightly-studio-public
+  PREFIX: dataset_examples
+  AWS_REGION: eu-central-1
+  # Add a directory name here to publish it. Only the onboarding playground is
+  # published today; the other datasets in this repo stay git-only until something
+  # actually reads them from S3.
+  DATASETS: coco_subset_128_images
+
+permissions:
+  contents: read
+  id-token: write # for the OIDC role, unused when access keys are configured instead
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Populate whichever of these the repo has. configure-aws-credentials ignores
+      # the empty ones, so OIDC and access keys both work without branching here.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAYGROUND_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync
+        env:
+          REQUESTED: ${{ inputs.datasets }}
+        run: |
+          set -euo pipefail
+          for dataset in ${REQUESTED:-$DATASETS}; do
+            if [[ ! -d "$dataset" ]]; then
+              echo "::error::No such directory: $dataset"
+              exit 1
+            fi
+            echo "::group::$dataset"
+            # --delete so a file removed from the repo also leaves the bucket; the
+            # destination prefix holds nothing that does not come from here.
+            aws s3 sync "$dataset" "s3://${BUCKET}/${PREFIX}/${dataset}" --delete
+            echo "::endgroup::"
+          done
+
+      - name: Verify anonymous read
+        run: |
+          set -euo pipefail
+          # Tenants with no cloud credentials configured read this bucket unsigned, so
+          # the permissions that matter are the ones an anonymous caller sees.
+          for dataset in ${DATASETS}; do
+            aws s3 ls "s3://${BUCKET}/${PREFIX}/${dataset}/" --no-sign-request > /dev/null
+            echo "anonymous read OK: $dataset"
+          done
