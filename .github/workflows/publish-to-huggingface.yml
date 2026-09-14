@@ -1,0 +1,70 @@
+# Mirror this repo to Hugging Face, where the LightlyStudio onboarding reads it from.
+#
+# The dataset onboarding quickstart points new admins at hf:// rather than a local
+# directory, because Studio opens indexed paths itself and a path on the admin's laptop
+# is unreadable to a hosted deployment. This keeps the mirror in step with the repo.
+#
+# The whole repo goes up, not a chosen subset, so a new sample dataset needs no change
+# here. Anyone can read the mirror without a token.
+name: Publish to Hugging Face
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  HF_REPO: lightly-ai/dataset_examples
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install --upgrade "huggingface_hub[cli]"
+
+      - name: Upload
+        env:
+          # A token with write on the org, not a personal account token. The org is
+          # what the quickstart snippet points at.
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          # --delete so a file removed here also leaves the mirror. huggingface_hub
+          # spares .gitattributes from the pattern, which the Hub needs for LFS.
+          # .git is skipped for us; .github and .gitignore are not, and neither means
+          # anything on the Hub.
+          hf upload "$HF_REPO" . \
+            --repo-type=dataset \
+            --delete="*" \
+            --exclude=".github/*" \
+            --exclude=".gitignore" \
+            --commit-message="Sync from ${GITHUB_SHA::7}"
+
+      - name: Verify anonymous read
+        run: |
+          set -euo pipefail
+          # Tenants onboard without a token, so the listing that matters is the one an
+          # anonymous caller sees. Runs in a subshell with the token unset.
+          env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN python - <<'PY'
+          import os
+          import sys
+
+          from huggingface_hub import HfApi
+
+          repo = os.environ["HF_REPO"]
+          files = HfApi(token=False).list_repo_files(repo, repo_type="dataset")
+
+          leaked = [f for f in files if f.startswith(".github/") or f == ".gitignore"]
+          if leaked:
+              sys.exit(f"repo metadata reached the mirror: {leaked}")
+
+          print(f"anonymous read OK: {len(files)} files")
+          PY
